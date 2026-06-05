@@ -166,7 +166,8 @@ input:focus{border-color:var(--gold);}
   <div id="menu-main" class="panel">
     <h2>Hauptmenü</h2>
     <input type="text" id="player-name-input" placeholder="Dein Name…" maxlength="16">
-    <button class="btn" id="btn-create">⚔ Spiel erstellen</button>
+    <button class="btn" id="btn-vs-bot">🤖 Gegen Bot spielen</button>
+    <button class="btn secondary" id="btn-create">⚔ Multiplayer erstellen</button>
     <button class="btn secondary" id="btn-join-show">🔗 Mit Code beitreten</button>
   </div>
   <div id="menu-join" class="panel" style="display:none">
@@ -176,6 +177,14 @@ input:focus{border-color:var(--gold);}
     <button class="btn" id="btn-join-confirm">Verbinden</button>
     <button class="btn secondary" id="btn-join-back">← Zurück</button>
     <p class="status-msg" id="join-status"></p>
+  </div>
+  <div id="menu-bot" class="panel" style="display:none">
+    <h2>🤖 Bot-Modus</h2>
+    <p style="font-size:.65rem;color:var(--text-dim);text-align:center;margin-bottom:14px;font-family:'Share Tech Mono',monospace;">Wähle Schwierigkeitsgrad:</p>
+    <button class="btn" id="btn-bot-easy" style="border-color:#22c55e;color:#22c55e;background:rgba(34,197,94,.08);">🟢 Einfach – Bot farmt, kämpft selten</button>
+    <button class="btn" id="btn-bot-med"  style="border-color:#f59e0b;color:#f59e0b;background:rgba(245,158,11,.08);">🟡 Mittel – Bot pusht & kämpft</button>
+    <button class="btn" id="btn-bot-hard" style="border-color:#ef4444;color:#ef4444;background:rgba(239,68,68,.08);">🔴 Schwer – Bot spielt aggressiv</button>
+    <button class="btn secondary" id="btn-bot-back">← Zurück</button>
   </div>
   <div id="menu-lobby" class="panel" style="display:none">
     <h2>Lobby erstellt</h2>
@@ -825,6 +834,32 @@ function render(){
     ctx.globalAlpha=1;
   });
 
+  // Rings (expanding circles from skill casts)
+  G.rings=G.rings||[];
+  G.rings.forEach(r=>{
+    const s=w2s(r.x,r.y);
+    ctx.save();
+    ctx.globalAlpha=r.alpha;
+    ctx.strokeStyle=r.color;
+    ctx.lineWidth=3;
+    ctx.beginPath();ctx.arc(s.x,s.y,r.r,0,Math.PI*2);ctx.stroke();
+    ctx.restore();
+  });
+
+  // Beams (lightning lines for eclipse etc)
+  G.beams=G.beams||[];
+  G.beams.forEach(b=>{
+    const s1=w2s(b.x1,b.y1),s2=w2s(b.x2,b.y2);
+    ctx.save();
+    ctx.globalAlpha=b.timer*5;
+    ctx.strokeStyle=b.color||'#ffcc44';
+    ctx.lineWidth=2;
+    ctx.shadowColor=b.color||'#ffcc44';
+    ctx.shadowBlur=8;
+    ctx.beginPath();ctx.moveTo(s1.x,s1.y);ctx.lineTo(s2.x,s2.y);ctx.stroke();
+    ctx.restore();
+  });
+
   drawMinimap();
 }
 
@@ -991,6 +1026,13 @@ function update(dt){
     }
     return true;
   });
+
+  // Rings (expanding skill effects)
+  G.rings=G.rings||[];
+  G.rings=G.rings.filter(r=>{r.r+=r.speed*dt;r.alpha-=dt*2.5;return r.alpha>0;});
+  // Beams (lightning lines)
+  G.beams=G.beams||[];
+  G.beams=G.beams.filter(b=>{b.timer-=dt;return b.timer>0;});
 
   // Particles
   G.particles=G.particles.filter(p=>{
@@ -1199,13 +1241,25 @@ function giveXP(h,n){
   }
 }
 
-function nearestEnemy(unit,range){
+// Returns nearest enemy unit (excludes neutrals/roshan unless includeNeutral=true)
+function nearestEnemy(unit,range,includeNeutral){
   let nearest=null,minD=range;
+  const eTeam=unit.team==='sentinel'?'scourge':'sentinel'; // explicit enemy team
   getAllUnits().forEach(u=>{
-    if(u.team===unit.team||u.dead) return;
+    if(u.dead) return;
+    // For heroes/creeps/towers/ancients: only target the real enemy team
+    if(!includeNeutral && u.team!==eTeam) return;
+    if(includeNeutral && (u.team===unit.team)) return;
     const d=dist(u.x,u.y,unit.x,unit.y);if(d<minD){minD=d;nearest=u;}
   });
   return nearest;
+}
+// Returns nearest enemy HERO only
+function nearestEnemyHero(unit,range){
+  const eTeam=unit.team==='sentinel'?'scourge':'sentinel';
+  const eh=G.heroes[eTeam];
+  if(!eh||eh.dead) return null;
+  return dist(unit.x,unit.y,eh.x,eh.y)<range?eh:null;
 }
 
 function getAllUnits(){
@@ -1249,10 +1303,14 @@ function castSkill(hero,idx,aimWX,aimWY,localOnly){
   const spellAmp=hero.skills.find(s=>s.id==='overload')?1.15:1;
   const aim={x:aimWX,y:aimWY};
 
+  const eTeam=hero.team==='sentinel'?'scourge':'sentinel';
+
   switch(sk.type){
     case 'aoe':{
-      particles(aim.x,aim.y,'#ff8800',18);
-      getAllUnits().filter(u=>u.team!==hero.team&&!u.dead&&dist(u.x,u.y,aim.x,aim.y)<sk.radius).forEach(u=>{
+      const col=sk.id==='quake'?'#cc7700':sk.id==='tempest'?'#0088ff':sk.id==='static'?'#4488ff':'#ff6600';
+      spawnRing(aim.x,aim.y,sk.radius,col,0.7);
+      spawnBurst(aim.x,aim.y,col,22);
+      getAllUnits().filter(u=>u.team===eTeam&&!u.dead&&dist(u.x,u.y,aim.x,aim.y)<sk.radius).forEach(u=>{
         dealDmg(hero,u,sk.dmg*spellAmp,'magic');
         if(sk.stun) applyStun(u,sk.stun);
         if(sk.slow) applySlow(u,sk.slow,sk.slowDur||2);
@@ -1260,72 +1318,114 @@ function castSkill(hero,idx,aimWX,aimWY,localOnly){
       break;}
     case 'projectile':{
       const dx=aim.x-hero.x,dy=aim.y-hero.y,d=Math.hypot(dx,dy)||1;
+      const pIcon=sk.id==='bolt'?'⚡':sk.id==='arrow'?'🏹':sk.id==='ripple'?'🌊':sk.id==='boulder'?'🪨':'🔸';
+      const pCol =sk.id==='bolt'?'#44aaff':sk.id==='ripple'?'#8844ff':sk.id==='claw'?'#ff4400':'#ff8800';
       G.projectiles.push({x:hero.x,y:hero.y,vx:dx/d*780,vy:dy/d*780,traveled:0,maxRange:sk.range,
         dmg:sk.dmg*spellAmp,stun:sk.stun||0,slow:sk.slow||0,slowDur:sk.slowDur||2,
-        team:hero.team,owner:hero,dmgType:'magic',
-        icon:sk.id==='bolt'?'⚡':sk.id==='arrow'?'→':sk.id==='ripple'?'🌊':'🔸'});
+        team:hero.team,owner:hero,dmgType:'magic',icon:pIcon,trailColor:pCol});
+      spawnBurst(hero.x,hero.y,pCol,6);
       break;}
     case 'blink':{
       const dx=aim.x-hero.x,dy=aim.y-hero.y,d=Math.hypot(dx,dy)||1;
       const bd=Math.min(d,sk.range);
+      spawnBurst(hero.x,hero.y,'#8800ff',14);
       hero.x+=dx/d*bd;hero.y+=dy/d*bd;hero.tx=hero.x;hero.ty=hero.y;
-      particles(hero.x,hero.y,'#8800ff',16);
-      const nt=nearestEnemy(hero,160);
-      if(nt) dealDmg(hero,nt,sk.dmg*spellAmp,'magic');
+      spawnBurst(hero.x,hero.y,'#cc44ff',14);
+      spawnRing(hero.x,hero.y,60,'#8800ff',0.5);
+      const ntB=nearestEnemyHero(hero,160)||nearestEnemy(hero,160);
+      if(ntB) dealDmg(hero,ntB,sk.dmg*spellAmp,'magic');
       break;}
     case 'dot':{
-      const nt=nearestEnemy(hero,sk.range);
-      if(!nt){notify('Kein Ziel!');hero.mp+=sk.manaCost;sk.cdTimer=0;return;}
+      const ntD=nearestEnemyHero(hero,sk.range)||nearestEnemy(hero,sk.range);
+      if(!ntD){
+        if(!localOnly) notify('☠ Kein Ziel in Reichweite!');
+        if(!localOnly){hero.mp+=sk.manaCost;sk.cdTimer=0;}
+        return;
+      }
+      spawnBurst(ntD.x,ntD.y,'#44dd44',12);
+      spawnRing(ntD.x,ntD.y,40,'#22aa22',0.6);
       let tick=0;
       const iv=setInterval(()=>{
-        if(tick>=sk.dotTicks||nt.dead){clearInterval(iv);return;}
-        dealDmg(hero,nt,sk.dotDmg,'magic');particles(nt.x,nt.y,'#44ff44',4);tick++;
+        if(tick>=sk.dotTicks||ntD.dead){clearInterval(iv);return;}
+        dealDmg(hero,ntD,sk.dotDmg,'magic');
+        spawnBurst(ntD.x,ntD.y,'#33cc33',5);
+        tick++;
       },1000);
       break;}
     case 'invis':{
+      spawnBurst(hero.x,hero.y,'#aaaaff',12);
+      spawnRing(hero.x,hero.y,50,'#8888ff',0.5);
       hero.st.invisible=true;hero.st.invisT=sk.duration;hero.st.invisBonus=sk.bonusDmg;
       notify('👁 Unsichtbar!');break;}
     case 'snipe':{
-      const nt=nearestEnemy(hero,sk.range);
-      if(!nt){notify('Kein Ziel!');hero.mp+=sk.manaCost;sk.cdTimer=0;return;}
-      const dx=nt.x-hero.x,dy=nt.y-hero.y,d=Math.hypot(dx,dy)||1;
-      G.projectiles.push({x:hero.x,y:hero.y,vx:dx/d*1300,vy:dy/d*1300,traveled:0,maxRange:sk.range+200,
-        dmg:sk.dmg*spellAmp,stun:0,slow:0,team:hero.team,owner:hero,dmgType:'magic',icon:'🎯'});
+      const ntS=nearestEnemyHero(hero,sk.range);
+      if(!ntS){
+        if(!localOnly) notify('🎯 Kein Held in Reichweite!');
+        if(!localOnly){hero.mp+=sk.manaCost;sk.cdTimer=0;}
+        return;
+      }
+      spawnBurst(hero.x,hero.y,'#ffdd00',8);
+      const dxS=ntS.x-hero.x,dyS=ntS.y-hero.y,dS=Math.hypot(dxS,dyS)||1;
+      G.projectiles.push({x:hero.x,y:hero.y,vx:dxS/dS*1300,vy:dyS/dS*1300,traveled:0,
+        maxRange:sk.range+200,dmg:sk.dmg*spellAmp,stun:0,slow:0,
+        team:hero.team,owner:hero,dmgType:'magic',icon:'🎯',trailColor:'#ffdd00'});
       break;}
     case 'buff':{
+      spawnBurst(hero.x,hero.y,'#ffcc00',16);
+      spawnRing(hero.x,hero.y,55,'#ffaa00',0.6);
       hero.buffs.push({id:sk.id,stats:sk.buffStats,timer:sk.buffDur,duration:sk.buffDur,icon:'✨'});
       applyPassives(hero);
       notify('✨ '+sk.name+' aktiv!');
       setTimeout(()=>applyPassives(hero),(sk.buffDur+.1)*1000);
       break;}
     case 'silence':{
-      getAllUnits().filter(u=>u.team!==hero.team&&!u.dead&&dist(u.x,u.y,aim.x,aim.y)<sk.radius).forEach(u=>{
+      spawnRing(aim.x,aim.y,sk.radius,'#888888',0.6);
+      spawnBurst(aim.x,aim.y,'#aaaaaa',14);
+      getAllUnits().filter(u=>u.team===eTeam&&!u.dead&&dist(u.x,u.y,aim.x,aim.y)<sk.radius).forEach(u=>{
         if(u.skills&&u.st){u.st.silenced=true;u.st.silencedT=sk.duration;}
+        spawnBurst(u.x,u.y,'#888888',6);
       });
-      particles(aim.x,aim.y,'#aaaaaa',14);break;}
+      break;}
     case 'fissure':{
-      const dx=aim.x-hero.x,dy=aim.y-hero.y,d=Math.hypot(dx,dy)||1;
-      for(let i=0;i<12;i++) particles(hero.x+(dx/d)*i*(sk.range/12),hero.y+(dy/d)*i*(sk.range/12),'#8a6a30',6);
-      getAllUnits().filter(u=>u.team!==hero.team&&!u.dead&&dist(u.x,u.y,hero.x,hero.y)<sk.range*.6).forEach(u=>{
+      const dxF=aim.x-hero.x,dyF=aim.y-hero.y,dF=Math.hypot(dxF,dyF)||1;
+      for(let i=0;i<14;i++){
+        const ii=i;
+        setTimeout(()=>spawnBurst(
+          hero.x+(dxF/dF)*ii*(sk.range/14),
+          hero.y+(dyF/dF)*ii*(sk.range/14),
+          '#aa8833',7),ii*40);
+      }
+      getAllUnits().filter(u=>u.team===eTeam&&!u.dead&&dist(u.x,u.y,hero.x,hero.y)<sk.range*.6).forEach(u=>{
         dealDmg(hero,u,sk.dmg*spellAmp,'magic');if(sk.stun)applyStun(u,sk.stun);
-      });break;}
+        spawnBurst(u.x,u.y,'#cc9944',8);
+      });
+      break;}
     case 'eclipse':{
+      spawnRing(aim.x,aim.y,sk.radius,'#ffcc44',0.5);
       let fired=0;
       const iv2=setInterval(()=>{
         if(fired>=sk.beams){clearInterval(iv2);return;}
-        const tgts=getAllUnits().filter(u=>u.team!==hero.team&&!u.dead&&dist(u.x,u.y,aim.x,aim.y)<sk.radius);
-        if(tgts.length){const t=tgts[Math.floor(Math.random()*tgts.length)];dealDmg(hero,t,sk.beamDmg*spellAmp,'magic');particles(t.x,t.y,'#ffddaa',7);}
+        const tgts=getAllUnits().filter(u=>u.team===eTeam&&!u.dead&&dist(u.x,u.y,aim.x,aim.y)<sk.radius);
+        if(tgts.length){
+          const t=tgts[Math.floor(Math.random()*tgts.length)];
+          dealDmg(hero,t,sk.beamDmg*spellAmp,'magic');
+          spawnBurst(t.x,t.y,'#ffeeaa',8);
+          G.beams=G.beams||[];
+          G.beams.push({x1:aim.x,y1:aim.y,x2:t.x,y2:t.y,color:'#ffcc44',timer:.18});
+        }
         fired++;
-      },250);break;}
+      },220);break;}
     case 'chrono':{
-      particles(aim.x,aim.y,'#00aaff',28);
-      getAllUnits().filter(u=>u.team!==hero.team&&!u.dead&&dist(u.x,u.y,aim.x,aim.y)<sk.radius).forEach(u=>{
+      spawnRing(aim.x,aim.y,sk.radius,'#00aaff',0.8);
+      spawnBurst(aim.x,aim.y,'#00ccff',28);
+      getAllUnits().filter(u=>u.team===eTeam&&!u.dead&&dist(u.x,u.y,aim.x,aim.y)<sk.radius).forEach(u=>{
         if(u.st){u.st.frozen=true;u.st.frozenT=sk.duration;u.moving=false;}
+        spawnBurst(u.x,u.y,'#88ddff',10);
       });
       notify('⏱ Chronosphäre!');break;}
   }
 
-  particles(hero.x,hero.y,'#f0cc6a',8);
+  spawnBurst(hero.x,hero.y,'#f0cc6a',8);
   if(!localOnly && hero.team===NET.myTeam) NET.sendSkill(idx,aimWX,aimWY);
 }
 
@@ -1397,6 +1497,13 @@ function particles(wx,wy,color,n){
     const a=Math.random()*Math.PI*2,sp=rnd(50,160);
     G.particles.push({x:wx,y:wy,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,r:rnd(1.5,4),color,alpha:.9});
   }
+}
+// Alias used by skills
+function spawnBurst(wx,wy,color,n){ particles(wx,wy,color,n||10); }
+// Expanding ring effect stored as a special particle type
+function spawnRing(wx,wy,radius,color,alpha){
+  G.rings=G.rings||[];
+  G.rings.push({x:wx,y:wy,r:0,maxR:radius,color,alpha:alpha||0.7,speed:radius*3.5});
 }
 function floatDmg(target,text,atTeam){
   const s=w2s(target.x,target.y);
@@ -1834,45 +1941,173 @@ function startGameFromData(sentinelHeroId,scourgeHeroId){
 /* ═══════════════════════════════════════════════
    SOLO BOT MODE
 ═══════════════════════════════════════════════ */
-function startSoloMode(name){
-  NET.myTeam='sentinel';NET.isHost=true;NET.myName=name;NET.enemyHeroId='shadow';
+/* ═══════════════════════════════════════════════
+   BOT MODE
+═══════════════════════════════════════════════ */
+let BOT_DIFFICULTY='medium'; // 'easy'|'medium'|'hard'
+let BOT_HERO_ID='shadow';
+let botInterval=null;
+
+// Difficulty configs
+const BOT_CFG={
+  easy:  {tickMs:600, engageRange:450, retreatHp:.25, skillChance:.008, farmRange:280, pushChance:.003, roamChance:.012, reactionJitter:120},
+  medium:{tickMs:350, engageRange:650, retreatHp:.18, skillChance:.022, farmRange:400, pushChance:.010, roamChance:.006, reactionJitter:60},
+  hard:  {tickMs:180, engageRange:850, retreatHp:.10, skillChance:.045, farmRange:600, pushChance:.020, roamChance:.003, reactionJitter:15},
+};
+
+// Bot hero picks per difficulty (gets harder heroes on hard)
+const BOT_HERO_PICKS={
+  easy:  ['earth','dragon'],          // slow, telegraphed
+  medium:['shadow','moon','storm'],   // mid-skill
+  hard:  ['void','storm','moon'],     // high-burst, ranged
+};
+
+function startSoloMode(name, difficulty){
+  BOT_DIFFICULTY=difficulty||'medium';
+  NET.myTeam='sentinel';NET.isHost=true;NET.myName=name;
+  // Pick bot hero based on difficulty
+  const picks=BOT_HERO_PICKS[BOT_DIFFICULTY];
+  BOT_HERO_ID=picks[Math.floor(Math.random()*picks.length)];
+  NET.enemyHeroId=BOT_HERO_ID;
+
   showHeroSelect();
-  document.getElementById('hero-pick-status').textContent='Solo-Modus gegen Bot 🤖';
-  document.getElementById('btn-confirm-hero').onclick=()=>{
+  document.getElementById('hero-pick-status').textContent=
+    '🤖 Bot-Modus · '+({easy:'Einfach',medium:'Mittel',hard:'Schwer'}[BOT_DIFFICULTY]);
+
+  // Override confirm to start bot game
+  const confirmBtn=document.getElementById('btn-confirm-hero');
+  confirmBtn.onclick=()=>{
     if(!myHeroId) return;
-    startGameFromData(myHeroId,'shadow');
+    startGameFromData(myHeroId, BOT_HERO_ID);
     startBotAI();
   };
 }
 
 function startBotAI(){
-  setInterval(()=>{
-    const bot=G.heroes.scourge;const self=G.heroes.sentinel;
-    if(!bot||bot.dead||!G.running) return;
-    const d=self&&!self.dead?dist(bot.x,bot.y,self.x,self.y):9999;
-    if(d<700&&self&&!self.dead){
-      if(d>bot.atkRange+20){bot.tx=self.x+rnd(-40,40);bot.ty=self.y+rnd(-40,40);bot.moving=true;}
-      else autoAttack(bot,self);
-      // Random skill
-      if(Math.random()<.025){
-        const sk=bot.skills[Math.floor(Math.random()*4)];
-        if(sk&&sk.type!=='passive'&&sk.cdTimer<=0&&bot.mp>=sk.manaCost){
-          bot.mp-=sk.manaCost;sk.cdTimer=sk.cooldown;
-          const sa=sk.type==='aoe'||sk.type==='silence'||sk.type==='chrono'||sk.type==='eclipse';
-          try{castSkill(bot,bot.skills.indexOf(sk),sa?self.x:self.x,sa?self.y:self.y,true);}catch(e){}
+  if(botInterval) clearInterval(botInterval);
+  const cfg=BOT_CFG[BOT_DIFFICULTY]||BOT_CFG.medium;
+
+  botInterval=setInterval(()=>{
+    const bot=G.heroes.scourge;
+    const self=G.heroes.sentinel;
+    if(!bot||!G.running) return;
+
+    // --- RESPAWN: bot already handled by update(), nothing extra needed ---
+
+    if(bot.dead) return;
+
+    const selfAlive=self&&!self.dead;
+    const myHp=bot.hp/bot.maxHp;
+    const d=selfAlive?dist(bot.x,bot.y,self.x,self.y):9999;
+
+    // ── RETREAT if low HP ──
+    if(myHp<cfg.retreatHp){
+      const base=G.map.ancients.find(a=>a.team==='scourge');
+      if(base&&dist(bot.x,bot.y,base.x,base.y)>150){
+        bot.tx=base.x+rnd(-60,60);bot.ty=base.y+rnd(-60,60);bot.moving=true;
+        bot._autoTarget=null;
+      }
+      return;
+    }
+
+    // ── USE SKILL ──
+    if(Math.random()<cfg.skillChance){
+      // Prioritise skills intelligently by type
+      const usable=bot.skills.filter(sk=>
+        sk.type!=='passive'&&sk.cdTimer<=0&&bot.mp>=sk.manaCost);
+      if(usable.length){
+        // Hard bot prefers burst/stun; easy picks random
+        let sk;
+        if(BOT_DIFFICULTY==='hard'){
+          sk=usable.find(s=>s.type==='chrono'||s.type==='eclipse'||s.type==='snipe'||s.type==='buff')
+            || usable.find(s=>s.type==='aoe'||s.type==='projectile')
+            || usable[0];
+        } else {
+          sk=usable[Math.floor(Math.random()*usable.length)];
+        }
+        if(sk&&selfAlive){
+          const idx=bot.skills.indexOf(sk);
+          const isArea=sk.type==='aoe'||sk.type==='silence'||sk.type==='chrono'||sk.type==='eclipse'||sk.type==='fissure';
+          // Add jitter to simulate reaction time
+          const jx=rnd(-cfg.reactionJitter,cfg.reactionJitter);
+          const jy=rnd(-cfg.reactionJitter,cfg.reactionJitter);
+          try{castSkill(bot,idx,self.x+jx,self.y+jy,true);}catch(e){}
         }
       }
-    } else {
-      // Roam toward sentinel base
-      if(!bot.moving||Math.random()<.008){
-        const ka=G.map&&G.map.ancients.find(a=>a.team==='sentinel');
-        if(ka){bot.tx=ka.x+rnd(-500,500);bot.ty=ka.y+rnd(-500,500);bot.moving=true;}
-      }
-      // Farm creeps
-      const c=nearestEnemy(bot,200);
-      if(c&&!c.dead){autoAttack(bot,c);}
     }
-  },320);
+
+    // ── ENGAGE HERO ──
+    if(selfAlive&&d<cfg.engageRange){
+      // Move toward player with slight jitter
+      if(d>bot.atkRange+10){
+        bot.tx=self.x+rnd(-30,30);bot.ty=self.y+rnd(-30,30);bot.moving=true;
+      } else {
+        bot._autoTarget=self;
+        autoAttack(bot,self);
+      }
+      return;
+    }
+
+    // ── FARM NEARBY CREEPS ──
+    let farmTarget=null, minFarmD=cfg.farmRange;
+    G.creeps.forEach(c=>{
+      if(c.dead||c.team===bot.team) return;
+      const fd=dist(c.x,c.y,bot.x,bot.y);
+      if(fd<minFarmD){minFarmD=fd;farmTarget=c;}
+    });
+    if(farmTarget){
+      if(minFarmD>bot.atkRange+10){bot.tx=farmTarget.x;bot.ty=farmTarget.y;bot.moving=true;}
+      else autoAttack(bot,farmTarget);
+      return;
+    }
+
+    // ── PUSH LANE ──
+    if(Math.random()<cfg.pushChance){
+      const sentBase=G.map.ancients.find(a=>a.team==='sentinel');
+      if(sentBase){
+        // Move toward sentinel base via mid lane
+        bot.tx=sentBase.x+rnd(-200,200);bot.ty=sentBase.y+rnd(-200,200);bot.moving=true;
+      }
+      return;
+    }
+
+    // ── ROAM / NEUTRAL FARM ──
+    if(Math.random()<cfg.roamChance||!bot.moving){
+      // Find nearest neutral camp with alive monsters
+      let bestCamp=null, bestD=9999;
+      G.map.neutralCamps.forEach(c=>{
+        if(c.monsters.some(m=>!m.dead)){
+          const cd=dist(bot.x,bot.y,c.x,c.y);
+          if(cd<bestD){bestD=cd;bestCamp=c;}
+        }
+      });
+      if(bestCamp&&BOT_DIFFICULTY!=='easy'){
+        bot.tx=bestCamp.x;bot.ty=bestCamp.y;bot.moving=true;
+      } else {
+        // Wander around own base
+        const base=G.map.ancients.find(a=>a.team==='scourge');
+        if(base){bot.tx=base.x+rnd(-400,400);bot.ty=base.y+rnd(-400,400);bot.moving=true;}
+      }
+    }
+
+    // ── BUY ITEMS (hard bot shops when in base) ──
+    if(BOT_DIFFICULTY==='hard'||BOT_DIFFICULTY==='medium'){
+      const base=G.map.ancients.find(a=>a.team==='scourge');
+      if(base&&dist(bot.x,bot.y,base.x,base.y)<200&&bot.inventory.length<6){
+        // Buy best affordable item not already owned
+        const affordable=SHOP_ITEMS.filter(i=>
+          !i.ward&&bot.gold>=i.cost&&!bot.inventory.includes(i.id)
+        ).sort((a,b)=>b.cost-a.cost);
+        if(affordable.length){
+          const item=affordable[0];
+          bot.gold-=item.cost;
+          bot.inventory.push(item.id);
+          applyPassives(bot);
+        }
+      }
+    }
+
+  }, cfg.tickMs);
 }
 
 /* ═══════════════════════════════════════════════
@@ -1943,7 +2178,21 @@ async function init(){
   const saved=localStorage.getItem('allstars_name');
   if(saved) document.getElementById('player-name-input').value=saved;
 
-  // ── CREATE GAME ──
+  // ── VS BOT ──
+  document.getElementById('btn-vs-bot').addEventListener('click',()=>{
+    showPanel('menu-bot');
+  });
+  document.getElementById('btn-bot-back').addEventListener('click',()=>showPanel('menu-main'));
+  ['easy','med','hard'].forEach(d=>{
+    document.getElementById('btn-bot-'+d).addEventListener('click',()=>{
+      const name=document.getElementById('player-name-input').value.trim()||'Held';
+      localStorage.setItem('allstars_name',name);
+      const diff={easy:'easy',med:'medium',hard:'hard'}[d];
+      startSoloMode(name, diff);
+    });
+  });
+
+  // ── CREATE MULTIPLAYER ──
   document.getElementById('btn-create').addEventListener('click',async()=>{
     const name=document.getElementById('player-name-input').value.trim()||'Held1';
     localStorage.setItem('allstars_name',name);
@@ -2030,6 +2279,7 @@ async function init(){
     document.getElementById('shop-overlay').classList.remove('open'));
   document.getElementById('btn-rematch').addEventListener('click',()=>{
     G.running=false;
+    if(botInterval){clearInterval(botInterval);botInterval=null;}
     document.getElementById('gameover-overlay').classList.remove('open');
     showScreen('lobby');showPanel('menu-main');
   });
